@@ -143,3 +143,4 @@ bench/data/
 bench/out/
 __pycache__/
 bench/impls/*/.venv/
+PLAN.md
