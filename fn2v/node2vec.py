@@ -1,4 +1,4 @@
-from typing import List, Optional
+import threading
 
 import numpy as np
 from gensim import __version__ as gensim_version
@@ -24,9 +24,9 @@ class Node2Vec(Word2Vec):
         p: float = 1.0,
         q: float = 1.0,
         workers: int = 1,
-        batch_walks: Optional[int] = None,
+        batch_walks: int | None = None,
         use_skipgram: bool = True,
-        seed: Optional[int] = None,
+        seed: int | None = None,
         **kwargs,
     ):
         """Create a new instance of Node2Vec.
@@ -109,7 +109,7 @@ class Node2Vec(Word2Vec):
             batch_words=batch_words,
             **kwargs,
         )
-        self.build_vocab(([w] for w in graph.node_names))
+        self.build_vocab([w] for w in graph.node_names)
         self.graph = graph
         self.walk_length = walk_length
         self.p = p
@@ -127,6 +127,11 @@ class Node2Vec(Word2Vec):
             Whether to show loading bar.
         **kwargs
             Parameters to be forwarded to parent class.
+
+        Returns
+        -------
+        dict
+            Work counters: walks generated and tokens trained on.
         """
 
         def gen_nodes():
@@ -145,14 +150,17 @@ class Node2Vec(Word2Vec):
                     # dummy walk with same length
                     yield [i] * self.walk_length
 
+        self._work = {"walks": 0, "tokens": 0}
+        self._work_lock = threading.Lock()
         super().train(
             gen_nodes(),
             total_examples=epochs * len(self.graph.node_names),
             epochs=1,
             **kwargs,
         )
+        return dict(self._work)
 
-    def generate_random_walk(self, source_node_id: int) -> List[int]:
+    def generate_random_walk(self, source_node_id: int) -> list[int]:
         """Returns random walk starting from the provided source node id.
 
         Parameters
@@ -189,4 +197,7 @@ class Node2Vec(Word2Vec):
         if self.seed is not None:
             set_seed(self.seed)
         sentences = [self.generate_random_walk(w[0]) for w in sentences]
+        with self._work_lock:
+            self._work["walks"] += len(sentences)
+            self._work["tokens"] += sum(map(len, sentences))
         return super()._do_train_job(sentences, alpha, inits)

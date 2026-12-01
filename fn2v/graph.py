@@ -1,7 +1,7 @@
 from collections import defaultdict
+from collections.abc import Iterable
 
 import numpy as np
-from typing import List, Iterable, Optional
 from numba import njit
 from scipy.sparse import csr_matrix
 from tqdm.auto import tqdm
@@ -107,9 +107,16 @@ def _random_walk_weighted(indptr, indices, data, walk_length, p, q, t):
 class Graph:
     """Graph object to be used for sampling Node2Vec-style walks."""
 
-    def __init__(self, edges: Iterable, directed: bool, weighted: bool, verbose: bool = True, number_of_edges: Optional[int]=None):
+    def __init__(
+        self,
+        edges: Iterable,
+        directed: bool,
+        weighted: bool,
+        verbose: bool = True,
+        number_of_edges: int | None = None,
+    ):
         """Create new Graph object.
-        
+
         Parameters
         ------------
         edges: Iterable
@@ -146,7 +153,7 @@ class Graph:
             dynamic_ncols=True,
             leave=False,
             disable=not verbose,
-            total=number_of_edges
+            total=number_of_edges,
         ):
             if weighted:
                 a, b, w = tpl
@@ -181,7 +188,9 @@ class Graph:
             node_names[i] = name
         self.node_names = np.array(node_names)
 
-    def generate_random_walk(self, walk_length: int, p: float, q: float, source_node_id: int) -> List[int]:
+    def generate_random_walk(
+        self, walk_length: int, p: float, q: float, source_node_id: int
+    ) -> list[int]:
         """Returns random walk starting from the provided source node id.
 
         Parameters
@@ -206,5 +215,7 @@ class Graph:
                 self.indptr, self.indices, self.data, walk_length, p, q, source_node_id
             )
         else:
-            walk = _random_walk(self.indptr, self.indices, walk_length, p, q, source_node_id)
+            walk = _random_walk(
+                self.indptr, self.indices, walk_length, p, q, source_node_id
+            )
         return self.node_names[walk].tolist()

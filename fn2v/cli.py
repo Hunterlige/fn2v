@@ -48,7 +48,7 @@ def node2vec(
         graph,
         dim,
         walk_length,
-        context=context,
+        window=context,
         p=p,
         q=q,
         workers=workers,

@@ -1,6 +1,5 @@
-from pathlib import Path
 import pickle
-
+from pathlib import Path
 
 from .graph import Graph
 
@@ -18,14 +17,18 @@ def build_graph(filename, directed, weighted, n_edges=None, cache=False):
         if filename.name.endswith(".gz"):
             import gzip
 
-            open = gzip.open
-        with open(filename, "rt") as f:
+            opener = gzip.open
+        else:
+            opener = open
+        with opener(filename, "rt") as f:
             for row in f:
                 if row.startswith("#"):
                     continue
                 yield row.split()
 
-    graph = Graph(make_edges(), directed=directed, weighted=weighted, n_edges=n_edges)
+    graph = Graph(
+        make_edges(), directed=directed, weighted=weighted, number_of_edges=n_edges
+    )
 
     if cache:
         with open(cached, "wb") as f:
@@ -35,7 +38,6 @@ def build_graph(filename, directed, weighted, n_edges=None, cache=False):
 
 
 if __name__ == "__main__":
-
     import click
 
     @click.command()
