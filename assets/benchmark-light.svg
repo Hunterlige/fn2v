@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 196" width="640" height="196" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="13">
+<line x1="130.0" y1="0" x2="130.0" y2="170" stroke="#e7e7e7" stroke-width="1"/>
+<text x="130.0" y="188" fill="#666666" text-anchor="middle">0s</text>
+<line x1="194.3" y1="0" x2="194.3" y2="170" stroke="#e7e7e7" stroke-width="1"/>
+<text x="194.3" y="188" fill="#666666" text-anchor="middle">10s</text>
+<line x1="258.6" y1="0" x2="258.6" y2="170" stroke="#e7e7e7" stroke-width="1"/>
+<text x="258.6" y="188" fill="#666666" text-anchor="middle">20s</text>
+<line x1="322.9" y1="0" x2="322.9" y2="170" stroke="#e7e7e7" stroke-width="1"/>
+<text x="322.9" y="188" fill="#666666" text-anchor="middle">30s</text>
+<line x1="387.1" y1="0" x2="387.1" y2="170" stroke="#e7e7e7" stroke-width="1"/>
+<text x="387.1" y="188" fill="#666666" text-anchor="middle">40s</text>
+<line x1="451.4" y1="0" x2="451.4" y2="170" stroke="#e7e7e7" stroke-width="1"/>
+<text x="451.4" y="188" fill="#666666" text-anchor="middle">50s</text>
+<line x1="515.7" y1="0" x2="515.7" y2="170" stroke="#e7e7e7" stroke-width="1"/>
+<text x="515.7" y="188" fill="#666666" text-anchor="middle">60s</text>
+<line x1="580.0" y1="0" x2="580.0" y2="170" stroke="#e7e7e7" stroke-width="1"/>
+<text x="580.0" y="188" fill="#666666" text-anchor="middle">70s</text>
+<text x="118" y="21.5" fill="#191919" text-anchor="end" font-weight="600">fn2v</text>
+<rect x="130" y="6.0" width="3.3" height="22" rx="4" fill="#257de0"/>
+<text x="141.3" y="21.5" fill="#191919" font-weight="600">0.51s</text>
+<text x="118" y="55.5" fill="#191919" text-anchor="end">fastnode2vec</text>
+<rect x="130" y="40.0" width="18.0" height="22" rx="4" fill="#c2c2c2"/>
+<text x="156.0" y="55.5" fill="#666666">2.80s</text>
+<text x="118" y="89.5" fill="#191919" text-anchor="end">mlx-graphs</text>
+<rect x="130" y="74.0" width="18.5" height="22" rx="4" fill="#c2c2c2"/>
+<text x="156.5" y="89.5" fill="#666666">2.88s</text>
+<text x="118" y="123.5" fill="#191919" text-anchor="end">node2vec</text>
+<rect x="130" y="108.0" width="85.5" height="22" rx="4" fill="#c2c2c2"/>
+<text x="223.5" y="123.5" fill="#666666">13.3s</text>
+<text x="118" y="157.5" fill="#191919" text-anchor="end">PyG</text>
+<rect x="130" y="142.0" width="395.3" height="22" rx="4" fill="#c2c2c2"/>
+<text x="533.3" y="157.5" fill="#666666">61.5s</text>
+</svg>

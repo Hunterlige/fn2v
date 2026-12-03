@@ -1,0 +1,11 @@
+[project]
+name = "bench-node2vec"
+version = "0"
+description = "node2vec 0.5.0 from PyPI (eliorc/node2vec), the networkx + gensim reference"
+requires-python = "==3.13.*"
+dependencies = ["node2vec==0.5.0", "gensim==4.4.0", "networkx==3.5", "numpy==2.5.5", "scipy==1.18.1"]
+
+[tool.uv]
+package = false
+# node2vec 0.5.0 pins numpy<2, which has no Python 3.13 wheels; its code runs fine on numpy 2.
+override-dependencies = ["numpy==2.5.5"]
