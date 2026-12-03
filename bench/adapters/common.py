@@ -24,3 +24,17 @@ def save_embeddings(path, names, vectors):
         names=np.asarray(names).astype(str),
         vectors=np.asarray(vectors, dtype=np.float32),
     )
+
+
+def indexed_edges(path, directed):
+    names, ids, pairs = [], {}, []
+    for a, b in read_edges(path, weighted=False):
+        for n in (a, b):
+            if n not in ids:
+                ids[n] = len(names)
+                names.append(n)
+        pairs.append((ids[a], ids[b]))
+    edges = np.asarray(pairs, dtype=np.int64).T
+    if not directed:
+        edges = np.concatenate([edges, edges[::-1]], axis=1)
+    return names, edges

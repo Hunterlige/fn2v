@@ -1,20 +1,15 @@
-import threading
+import math
+import os
 
 import numpy as np
-from gensim import __version__ as gensim_version
-from gensim.models import Word2Vec
-from numba import njit
-from tqdm.auto import trange
 
+from ._core import init_vectors
 from .graph import Graph
+from .keyed_vectors import KeyedVectors
+from .rng import INIT_STREAM, ThreadRng, new_state, new_states
 
 
-@njit
-def set_seed(seed):
-    np.random.seed(seed)
-
-
-class Node2Vec(Word2Vec):
+class Node2Vec:
     def __init__(
         self,
         graph: Graph,
@@ -27,7 +22,14 @@ class Node2Vec(Word2Vec):
         batch_walks: int | None = None,
         use_skipgram: bool = True,
         seed: int | None = None,
-        **kwargs,
+        *,
+        negative: int = 5,
+        ns_exponent: float = 0.75,
+        shared_negatives: bool = True,
+        alpha: float = 0.025,
+        min_alpha: float = 0.0001,
+        extend: bool = False,
+        gamma: float = 0.0,
     ):
         """Create a new instance of Node2Vec.
 
@@ -40,127 +42,112 @@ class Node2Vec(Word2Vec):
         walk_length: int
             Length of the random walk to be computed
         window: int
-            The dimension of the window.
-            This is HALF of the context, as gensim will
-            consider as context all nodes before `window`
-            and after `window`.
+            Half the context: the nodes up to `window` positions before and after
+            a node are its context.
         p: float = 1.0
             The higher the value, the lower the probability to return to
             the previous node during a walk.
         q: float = 1.0
             The higher the value, the lower the probability to return to
             a node connected to a previous node during a walk.
-        workers : int, optional (default = 1)
-            The number of threads to use during the embedding process.
-            If set to -1, all available threads will be used.
-            By setting workers to -1, the Node2Vec model will use all
-            available threads during the embedding process.
-            This can improve the speed of the embedding process,
-            but it can also increase the risk of data-races,
-            especially on smaller graphs with a reduced number of nodes.
-            It is important to carefully consider the potential
-            impact of data-races and whether using all available
-            threads is appropriate for a given use case.
-            On large graphs, the risk of data-races is generally lower,
-            as there are more nodes for the threads to process and
-            the likelihood of multiple threads accessing the same
-            node at the same time is reduced.
+        workers: int = 1
+            Number of training threads; -1 uses all cores. Threads update the
+            embeddings without locks (Hogwild).
         batch_walks: Optional[int] = None
-            Target size (in words) for batches of examples passed to worker threads (and
-            thus cython routines).(Larger batches will be passed if individual
-            texts are longer than 10000 words, but the standard cython code truncates to that maximum.)
+            Walks a thread takes from the shared queue at a time.
         use_skipgram: bool = True
-            Whether to use SkipGram or, alternatively, CBOW as node embedding model.
-            PLEASE BE AVISED THAT: In the Node2Vec model, a SkipGram model is used to
-            learn low-dimensional node embeddings from graph structure.
-            The SkipGram model learns to predict a target node given its surrounding context nodes,
-            while the CBOW (Continuous Bag-of-Words) model learns to predict a target
-            node given the sum of its context nodes. While it is possible to use a
-            CBOW model instead of a SkipGram model in the Node2Vec model,
-            it should be noted that this deviates from the original model and may
-            not always be the best choice for a given use case.
-            The user should carefully consider whether using a CBOW model is
-            appropriate for their specific application, as it may perform
-            differently than the original SkipGram model.
+            Only skip-gram is implemented; False raises NotImplementedError.
         seed: Optional[int] = None
-            The seed to use to reproduce these experiments.
-        **kwargs
-            Parameters to be forwarded to parent class.
+            With a seed and workers=1, training is reproducible.
+        negative: int = 5
+            Negative samples per (node, context) pair.
+        ns_exponent: float = 0.75
+            Negatives are drawn with probability proportional to
+            weighted_in_degree ** ns_exponent, the graph analogue of word2vec's
+            count ** 0.75. 0.0 draws uniformly, as fastnode2vec did.
+        shared_negatives: bool = True
+            All contexts in a node's window share one draw of negatives, which is
+            much faster. False draws new negatives for every (node, context) pair,
+            as fastnode2vec did.
+        alpha, min_alpha: float
+            Learning rate, decayed linearly from alpha to min_alpha.
+        extend: bool = False
+            Use node2vec+ biases (Liu et al. 2023) for weighted graphs.
+        gamma: float = 0.0
+            node2vec+ noise threshold: mean + gamma * std of a node's edge weights.
         """
-        # <https://github.com/RaRe-Technologies/gensim/issues/2801>
-        assert walk_length < 10000
-        if batch_walks is None:
-            batch_words = 10000
-        else:
-            batch_words = min(walk_length * batch_walks, 10000)
-
-        if gensim_version < "4.0.0":
-            kwargs["iter"] = 1
-            kwargs["size"] = dim
-        else:
-            kwargs["epochs"] = 1
-            kwargs["vector_size"] = dim
-
-        super().__init__(
-            sg=int(use_skipgram),
-            window=window,
-            min_count=1,
-            workers=workers,
-            batch_words=batch_words,
-            **kwargs,
-        )
-        self.build_vocab([w] for w in graph.node_names)
+        if not use_skipgram:
+            raise NotImplementedError("only skip-gram is implemented")
+        if min(dim, walk_length, window) < 1 or negative < 0:
+            raise ValueError("dim, walk_length and window must be positive")
+        if not math.isfinite(ns_exponent):
+            raise ValueError("ns_exponent must be finite")
         self.graph = graph
         self.walk_length = walk_length
+        self.window = window
         self.p = p
         self.q = q
+        self.workers = os.cpu_count() if workers == -1 else workers
+        self.batch_walks = batch_walks or max(1, 10000 // walk_length)
         self.seed = seed
+        self.negative = negative
+        self.ns_exponent = ns_exponent
+        self.shared_negatives = shared_negatives
+        self.alpha = alpha
+        self.min_alpha = min_alpha
+        self.extend = extend
+        self.gamma = gamma
+        self.sampler = graph.sampler(p, q, extend, gamma)
+        self._rng = ThreadRng(seed)
 
-    def train(self, epochs: int, *, verbose: bool = True, **kwargs):
+        n = len(graph.node_names)
+        self.dim = dim
+        self._syn0 = _padded_zeros(n, dim)
+        self._syn1neg = _padded_zeros(n, dim)
+        init_state = new_state(None if seed is None else [seed, INIT_STREAM])
+        init_vectors(init_state, self._syn0, dim, self.workers)
+        self.wv = KeyedVectors(graph.node_names, self._syn0[:, :dim])
+
+    @property
+    def syn1neg(self) -> np.ndarray:
+        return self._syn1neg[:, : self.dim]
+
+    def train(self, epochs: int, *, verbose: bool = True) -> dict:
         """Train the model and compute the node embedding.
 
         Parameters
         --------------------
         epochs: int
-            Number of epochs to train the model for.
+            Number of walks per node.
         verbose: bool = True
-            Whether to show loading bar.
-        **kwargs
-            Parameters to be forwarded to parent class.
+            Kept for compatibility; training shows no progress bar.
 
         Returns
         -------
         dict
             Work counters: walks generated and tokens trained on.
         """
-
-        def gen_nodes():
-            """Number of epochs to compute."""
-            if self.seed is not None:
-                np.random.seed(self.seed)
-
-            for _ in trange(
-                epochs,
-                dynamic_ncols=True,
-                desc="Epochs",
-                leave=False,
-                disable=not verbose,
-            ):
-                for i in np.random.permutation(len(self.graph.node_names)):
-                    # dummy walk with same length
-                    yield [i] * self.walk_length
-
-        self._work = {"walks": 0, "tokens": 0}
-        self._work_lock = threading.Lock()
-        super().train(
-            gen_nodes(),
-            total_examples=epochs * len(self.graph.node_names),
-            epochs=1,
-            **kwargs,
+        # Fresh streams per call, so a seeded train() replays exactly when workers=1.
+        states = new_states(self.seed, self.workers + 1)
+        self._rng = ThreadRng(self.seed)
+        walks, tokens = self.sampler.train(
+            self._syn0,
+            self._syn1neg,
+            states,
+            dim=self.dim,
+            walk_length=self.walk_length,
+            window=self.window,
+            negative=self.negative,
+            ns_exponent=self.ns_exponent,
+            shared_negatives=self.shared_negatives,
+            alpha=self.alpha,
+            min_alpha=self.min_alpha,
+            epochs=epochs,
+            chunk=self.batch_walks,
         )
-        return dict(self._work)
+        return {"walks": walks, "tokens": tokens}
 
-    def generate_random_walk(self, source_node_id: int) -> list[int]:
+    def generate_random_walk(self, source_node_id: int) -> list:
         """Returns random walk starting from the provided source node id.
 
         Parameters
@@ -170,34 +157,21 @@ class Node2Vec(Word2Vec):
 
         Returns
         ----------
-        List containing random walk starting from provided node.
+        List of the node names on the walk.
         """
-        return self.graph.generate_random_walk(
-            self.walk_length, self.p, self.q, source_node_id
-        )
+        walk = self.sampler.walk(source_node_id, self.walk_length, self._rng.state())
+        return self.graph.node_names[walk].tolist()
 
-    def _do_train_job(self, sentences, alpha, inits):
-        """Train the model on a single batch of sentences.
 
-        Parameters
-        ----------
-        sentences : iterable of list of str
-            Corpus chunk to be used in this training batch.
-        alpha : float
-            The learning rate used in this batch.
-        inits : (np.ndarray, np.ndarray)
-            Each worker threads private work memory.
+_LANES = 16
+_PAGE = 16384
 
-        Returns
-        -------
-        (int, int)
-             2-tuple (effective word count after ignoring unknown words and sentence length trimming, total word count).
 
-        """
-        if self.seed is not None:
-            set_seed(self.seed)
-        sentences = [self.generate_random_walk(w[0]) for w in sentences]
-        with self._work_lock:
-            self._work["walks"] += len(sentences)
-            self._work["tokens"] += sum(map(len, sentences))
-        return super()._do_train_job(sentences, alpha, inits)
+# Rows are padded with zeros to a multiple of the kernels' 16 lanes, so they need no scalar tail. Padding
+# to whole cache lines measured no faster. The page-aligned base is for sharing with a GPU later.
+def _padded_zeros(n: int, dim: int) -> np.ndarray:
+    stride = -(-dim // _LANES) * _LANES
+    nbytes = n * stride * 4
+    raw = np.zeros(nbytes + _PAGE, dtype=np.uint8)
+    offset = -raw.ctypes.data % _PAGE
+    return raw[offset : offset + nbytes].view(np.float32).reshape(n, stride)

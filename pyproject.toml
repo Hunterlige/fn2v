@@ -1,16 +1,16 @@
 [build-system]
-requires = ["setuptools>=61"]
-build-backend = "setuptools.build_meta"
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
 
 [project]
 name = "fn2v"
-version = "0.0.7"
+version = "0.1.0"
 description = "Fast implementation of node2vec"
 readme = "README.md"
 license = { text = "MIT" }
-authors = [{ name = "Louis Abraham", email = "louis.abraham@yahoo.fr" }]
+authors = [{ name = "Denis Lusson", email = "denis.lusson@gmail.com" }]
 requires-python = ">=3.10"
-dependencies = ["numpy", "numba", "scipy", "gensim", "click", "tqdm"]
+dependencies = ["numpy", "click"]
 classifiers = ["Topic :: Scientific/Engineering :: Artificial Intelligence"]
 
 [project.urls]
@@ -21,15 +21,25 @@ fn2v = "fn2v.cli:node2vec"
 
 [dependency-groups]
 dev = ["pre-commit", "ruff", { include-group = "test" }, { include-group = "bench" }]
-test = ["pytest", "scikit-learn"]
+test = ["pytest", "scipy", "scikit-learn"]
 bench = ["scikit-learn"]
+
+[tool.maturin]
+manifest-path = "crates/fn2v-core/Cargo.toml"
+module-name = "fn2v._core"
+python-packages = ["fn2v"]
+
+[tool.uv]
+# Rebuild the extension when the Rust sources change.
+cache-keys = [
+  { file = "pyproject.toml" },
+  { file = "crates/**/Cargo.toml" },
+  { file = "crates/**/*.rs" },
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = ["slow: trains on real benchmark graphs (deselect with -m 'not slow')"]
-
-[tool.setuptools]
-packages = ["fn2v"]
 
 [tool.ruff]
 line-length = 88

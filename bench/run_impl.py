@@ -18,6 +18,10 @@ BENCH = Path(__file__).resolve().parent
 ADAPTERS = {
     "fn2v": "fastnode2vec_api",
     "fastnode2vec": "fastnode2vec_api",
+    "corvic-engine": "corvic_engine",
+    "node2vec": "node2vec_pypi",
+    "mlx-graphs": "mlx_graphs",
+    "torch-geometric": "torch_geometric",
 }
 
 

@@ -27,7 +27,14 @@ IMPLS = BENCH / "impls"
 PROJECTS = {
     "fn2v": IMPLS / "fn2v",
     "fastnode2vec": IMPLS / "fastnode2vec",
+    "corvic-engine": IMPLS / "corvic-engine",
+    "node2vec": IMPLS / "node2vec",
+    "mlx-graphs": IMPLS / "mlx-graphs",
+    "torch-geometric": IMPLS / "torch-geometric",
 }
+# Comparison-only implementations, left out unless named in --impls.
+OPT_IN = {"node2vec", "mlx-graphs", "torch-geometric"}
+UNWEIGHTED_ONLY = {"corvic-engine", "mlx-graphs", "torch-geometric"}
 DEFAULT_CASES = ["blogcatalog:1:1", "blogcatalog:0.25:4", "ppi:0.25:4", "grqc:1:1"]
 METRICS = "time_wall_clock,time_cpu,memory_peak_resident"
 
@@ -43,8 +50,8 @@ def parse_args():
     ap.add_argument(
         "--impls",
         type=csv,
-        default=list(PROJECTS),
-        help=f"comma-separated subset of {','.join(PROJECTS)}",
+        default=[i for i in PROJECTS if i not in OPT_IN],
+        help=f"comma-separated subset of {','.join(PROJECTS)} (default: all but {','.join(sorted(OPT_IN))})",
     )
     ap.add_argument(
         "--exclude",
@@ -99,9 +106,9 @@ def sync(project):
     env = {k: v for k, v in os.environ.items() if k not in ("VIRTUAL_ENV", "UV_PYTHON")}
     cmd = ["uv", "sync", "--quiet", "--directory", str(project)]
     cmd += ["--python", (project / ".python-version").read_text().strip()]
-    if project.name == "fn2v":
+    if project.name in ("fn2v", "corvic-engine"):
         # A path dependency is only rebuilt when its metadata changes, so force it.
-        cmd += ["--reinstall-package", "fn2v"]
+        cmd += ["--reinstall-package", project.name]
     print(f"syncing {project.relative_to(ROOT)}", file=sys.stderr)
     subprocess.run(cmd, check=True, env=env)
 
@@ -182,11 +189,15 @@ def main():
 
     rows = []
     for case in args.cases:
-        summaries = hyperfine(case, args.impls, args)
-        baseline = summaries.get("fastnode2vec", summaries[args.impls[0]])[
+        impls = args.impls
+        meta = json.loads((datasets.ensure(case[0]) / "meta.json").read_text())
+        if meta["weighted"]:
+            impls = [i for i in impls if i not in UNWEIGHTED_ONLY]
+        summaries = hyperfine(case, impls, args)
+        baseline = summaries.get("fastnode2vec", summaries[impls[0]])[
             "time_wall_clock"
         ]["median"]
-        for impl in args.impls:
+        for impl in impls:
             s = summaries[impl]
             row = {
                 "case": case_name(case),

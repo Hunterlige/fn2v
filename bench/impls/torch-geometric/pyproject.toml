@@ -1,0 +1,11 @@
+[project]
+name = "bench-torch-geometric"
+version = "0"
+description = "PyTorch Geometric 2.7.0 Node2Vec, with torch-cluster walks"
+requires-python = "==3.13.*"
+# torch-cluster (needed for p, q != 1) and pyg-lib only publish macOS wheels up to torch 2.11.
+dependencies = ["torch-geometric==2.7.0", "torch==2.11.0", "torch-cluster==1.6.3", "pyg-lib==0.7.0+pt211", "numpy==2.5.5"]
+
+[tool.uv]
+package = false
+find-links = ["https://data.pyg.org/whl/torch-2.11.0+cpu.html"]

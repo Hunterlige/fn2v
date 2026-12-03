@@ -1,111 +1,20 @@
-from collections import defaultdict
+import os
 from collections.abc import Iterable
+from os import PathLike
 
 import numpy as np
-from numba import njit
-from scipy.sparse import csr_matrix
-from tqdm.auto import tqdm
 
+from . import _core
+from .rng import thread_state
 
-@njit(nogil=True)
-def _csr_row_cumsum(indptr, data):
-    out = np.empty_like(data)
-    for i in range(len(indptr) - 1):
-        acc = 0
-        for j in range(indptr[i], indptr[i + 1]):
-            acc += data[j]
-            out[j] = acc
-        out[j] = 1.0
-    return out
-
-
-@njit(nogil=True)
-def _neighbors(indptr, indices_or_data, t):
-    return indices_or_data[indptr[t] : indptr[t + 1]]
-
-
-@njit(nogil=True)
-def _isin_sorted(a, x):
-    return a[np.searchsorted(a, x)] == x
-
-
-@njit(nogil=True)
-def _random_walk(indptr, indices, walk_length, p, q, t):
-    max_prob = max(1 / p, 1, 1 / q)
-    prob_0 = 1 / p / max_prob
-    prob_1 = 1 / max_prob
-    prob_2 = 1 / q / max_prob
-
-    walk = np.empty(walk_length, dtype=indices.dtype)
-    walk[0] = t
-    neighbors = _neighbors(indptr, indices, t)
-    if not neighbors.size:
-        return walk[:1]
-    walk[1] = np.random.choice(_neighbors(indptr, indices, t))
-    for j in range(2, walk_length):
-        neighbors = _neighbors(indptr, indices, walk[j - 1])
-        if not neighbors.size:
-            return walk[:j]
-        if p == q == 1:
-            # faster version
-            walk[j] = np.random.choice(neighbors)
-            continue
-        while True:
-            new_node = np.random.choice(neighbors)
-            r = np.random.rand()
-            if new_node == walk[j - 2]:
-                if r < prob_0:
-                    break
-            elif _isin_sorted(_neighbors(indptr, indices, walk[j - 2]), new_node):
-                if r < prob_1:
-                    break
-            elif r < prob_2:
-                break
-        walk[j] = new_node
-    return walk
-
-
-@njit(nogil=True)
-def _random_walk_weighted(indptr, indices, data, walk_length, p, q, t):
-    max_prob = max(1 / p, 1, 1 / q)
-    prob_0 = 1 / p / max_prob
-    prob_1 = 1 / max_prob
-    prob_2 = 1 / q / max_prob
-
-    walk = np.empty(walk_length, dtype=indices.dtype)
-    walk[0] = t
-    neighbors = _neighbors(indptr, indices, t)
-    if not neighbors.size:
-        return walk[:1]
-    walk[1] = _neighbors(indptr, indices, t)[
-        np.searchsorted(_neighbors(indptr, data, t), np.random.rand())
-    ]
-    for j in range(2, walk_length):
-        neighbors = _neighbors(indptr, indices, walk[j - 1])
-        if not neighbors.size:
-            return walk[:j]
-        neighbors_p = _neighbors(indptr, data, walk[j - 1])
-        if p == q == 1:
-            # faster version
-            walk[j] = neighbors[np.searchsorted(neighbors_p, np.random.rand())]
-            continue
-        while True:
-            new_node = neighbors[np.searchsorted(neighbors_p, np.random.rand())]
-            r = np.random.rand()
-            if new_node == walk[j - 2]:
-                if r < prob_0:
-                    break
-            elif _isin_sorted(_neighbors(indptr, indices, walk[j - 2]), new_node):
-                if r < prob_1:
-                    break
-            elif r < prob_2:
-                break
-        walk[j] = new_node
-    return walk
+_RUST_ID_DTYPES = {np.dtype(t) for t in (np.int32, np.int64, np.uint32, np.uint64)}
 
 
 class Graph:
-    """Graph object to be used for sampling Node2Vec-style walks."""
+    """Graph object to be used for sampling Node2Vec-style walks.
+
+    Nodes are relabeled by descending degree, so `node_names[i]` is the name of node id `i`.
+    """
 
     def __init__(
         self,
@@ -120,77 +29,138 @@ class Graph:
         Parameters
         ------------
         edges: Iterable
-            Iteratable of tuples with the edges of the graph.
-            Note that we expect tuples of the form (src, dst)
-            in the case of an unweighted graph, and triples
-            of the form (src, dst, weight) in the case of a directed graph.
+            Iterable of tuples with the edges of the graph: (src, dst) for an
+            unweighted graph, (src, dst, weight) for a weighted one.
         directed: bool
             Whether to load the graph as directed or undirected.
         weighted: bool
             Whether to expect the graph has weights.
         verbose: bool = True
-            Whether to show a loading bar.
+            Kept for compatibility; loading shows no progress bar.
         number_of_edges: Optional[int] = None
-            The expected number of edges to to shown in the loading bar.
+            Kept for compatibility.
         """
-        if number_of_edges is None:
-            try:
-                number_of_edges = len(edges)
-            except TypeError:
-                pass
-
-        self.weighted = weighted
-
-        nodes = defaultdict(lambda: len(nodes))
-
-        from_ = []
-        to = []
-        if weighted:
-            data = []
-        for tpl in tqdm(
-            edges,
-            desc="Reading graph",
-            dynamic_ncols=True,
-            leave=False,
-            disable=not verbose,
-            total=number_of_edges,
-        ):
+        ids = {}
+        src, dst, data = [], [], []
+        for tpl in edges:
             if weighted:
                 a, b, w = tpl
                 data.append(w)
             else:
                 a, b = tpl
-            a = nodes[a]
-            b = nodes[b]
-            from_.append(a)
-            to.append(b)
-            if not directed:
-                from_.append(b)
-                to.append(a)
-                if weighted:
-                    data.append(w)
+            src.append(ids.setdefault(a, len(ids)))
+            dst.append(ids.setdefault(b, len(ids)))
+        names = np.empty(len(ids), dtype=object)
+        names[:] = list(ids)
+        self._init(names, src, dst, data if weighted else None, directed)
 
-        if not weighted:
-            data = np.ones(len(from_), dtype=bool)
+    @classmethod
+    def from_arrays(cls, src, dst, weight=None, *, directed: bool = False) -> "Graph":
+        """Build a graph from arrays of node names (any numpy-sortable dtype)."""
+        src, dst = np.asarray(src), np.asarray(dst)
+        if src.ndim != 1 or src.shape != dst.shape:
+            raise ValueError("src and dst must be 1-d arrays of the same length")
+        dtype = np.result_type(src, dst)
+        if dtype.kind in "iu":
+            wide = dtype if dtype in _RUST_ID_DTYPES else np.dtype(np.int64)
+            names, src, dst = _core.intern_ids(
+                np.ascontiguousarray(src, wide), np.ascontiguousarray(dst, wide)
+            )
+            names = names.astype(dtype, copy=False)
+        else:
+            names, inverse = np.unique(np.concatenate([src, dst]), return_inverse=True)
+            src, dst = inverse[: len(src)], inverse[len(src) :]
+        graph = cls.__new__(cls)
+        graph._init(names, src, dst, weight, directed)
+        return graph
 
-        n = len(nodes)
+    @classmethod
+    def from_file(
+        cls, path: str | PathLike, *, directed: bool = False, weighted: bool = False
+    ) -> "Graph":
+        """Read a whitespace-separated edge list (gzip if the name ends in .gz).
 
-        edges = csr_matrix((data, (from_, to)), shape=(n, n))
-        edges.sort_indices()
-        self.indptr = edges.indptr
-        self.indices = edges.indices
-        if weighted:
-            data = edges.data / edges.sum(axis=1).A1.repeat(np.diff(self.indptr))
-            self.data = _csr_row_cumsum(self.indptr, data)
+        Lines starting with '#' are skipped. Node names are kept as strings.
+        """
+        names, src, dst, weight = _core.read_edge_list(path, weighted)
+        graph = cls.__new__(cls)
+        graph._init(np.array(names, dtype=object), src, dst, weight, directed)
+        return graph
 
-        node_names = [None] * n
-        for name, i in nodes.items():
-            node_names[i] = name
-        self.node_names = np.array(node_names)
+    @classmethod
+    def load(cls, path: str | PathLike) -> "Graph":
+        core, names, directed = _core.load_graph(os.fspath(path))
+        graph = cls.__new__(cls)
+        if isinstance(names, list):
+            names = np.array(names, dtype=object)
+        graph._wrap(core, names, directed)
+        return graph
+
+    def save(self, path: str | PathLike) -> None:
+        names, path = self.node_names, os.fspath(path)
+        if names.dtype.kind in "iu" and np.can_cast(names.dtype, np.int64):
+            self._core.save(path, self.directed, int_names=names.astype(np.int64))
+        elif all(type(x) is str for x in names):
+            self._core.save(path, self.directed, str_names=names.tolist())
+        elif all(type(x) is int and -(2**63) <= x < 2**63 for x in names):
+            ints = np.array(names.tolist(), dtype=np.int64)
+            self._core.save(path, self.directed, int_names=ints)
+        else:
+            raise TypeError(
+                "only graphs whose node names are all str or all int64 can be saved"
+            )
+
+    def _init(self, names, src, dst, weight, directed):
+        core = _core.Graph(
+            np.ascontiguousarray(src, dtype=np.uint32),
+            np.ascontiguousarray(dst, dtype=np.uint32),
+            None if weight is None else np.ascontiguousarray(weight, dtype=np.float32),
+            len(names),
+            directed,
+        )
+        self._wrap(core, names[core.order], directed)
+
+    def _wrap(self, core, node_names, directed):
+        self._core = core
+        self.node_names = node_names
+        self.weighted = core.weighted
+        self.directed = directed
+        self._samplers = {}
+
+    @property
+    def indptr(self) -> np.ndarray:
+        return self._core.indptr
+
+    @property
+    def indices(self) -> np.ndarray:
+        return self._core.indices
+
+    @property
+    def weights(self) -> np.ndarray | None:
+        return self._core.weights
+
+    def sampler(self, p: float, q: float, extend: bool = False, gamma: float = 0.0):
+        """Walk sampler for these parameters, built once and cached.
+
+        The walk mode (first order, precomputed 2nd-order tables, or rejection
+        sampling) is chosen automatically from p, q and the graph's size.
+        """
+        key = (float(p), float(q), bool(extend), float(gamma))
+        if key not in self._samplers:
+            self._samplers[key] = self._core.sampler(*key)
+        return self._samplers[key]
 
     def generate_random_walk(
-        self, walk_length: int, p: float, q: float, source_node_id: int
-    ) -> list[int]:
+        self,
+        walk_length: int,
+        p: float,
+        q: float,
+        source_node_id: int,
+        *,
+        extend: bool = False,
+        gamma: float = 0.0,
+        rng_state: np.ndarray | None = None,
+    ) -> list:
         """Returns random walk starting from the provided source node id.
 
         Parameters
@@ -205,17 +175,18 @@ class Graph:
             a node connected to a previous node during a walk.
         source_node_id: int
             The node ID from which to start the random walk.
+        extend: bool = False
+            Use node2vec+ biases (Liu et al. 2023) for weighted graphs.
+        gamma: float = 0.0
+            node2vec+ noise threshold: mean + gamma * std of a node's edge weights.
+        rng_state: Optional[np.ndarray] = None
+            xoshiro256++ state from `fn2v.rng.new_state`. Defaults to a per-thread
+            state seeded from OS entropy.
 
         Returns
         ----------
-        List containing random walk starting from provided node.
+        List of the node names on the walk.
         """
-        if self.weighted:
-            walk = _random_walk_weighted(
-                self.indptr, self.indices, self.data, walk_length, p, q, source_node_id
-            )
-        else:
-            walk = _random_walk(
-                self.indptr, self.indices, walk_length, p, q, source_node_id
-            )
+        s = thread_state() if rng_state is None else rng_state
+        walk = self.sampler(p, q, extend, gamma).walk(source_node_id, walk_length, s)
         return self.node_names[walk].tolist()
