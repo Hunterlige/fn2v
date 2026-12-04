@@ -1,0 +1,111 @@
+name: Release
+
+# A v* tag publishes to PyPI. A manual run publishes to TestPyPI.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tag, pyproject.toml and Cargo.toml agree
+        shell: python
+        run: |
+          import os, sys, tomllib
+          py = tomllib.load(open("pyproject.toml", "rb"))["project"]["version"]
+          rs = tomllib.load(open("crates/fn2v-core/Cargo.toml", "rb"))["package"]["version"]
+          versions = {"pyproject.toml": py, "Cargo.toml": rs}
+          if os.environ["GITHUB_REF_TYPE"] == "tag":
+              versions["tag"] = os.environ["GITHUB_REF_NAME"].removeprefix("v")
+          print(versions)
+          if len(set(versions.values())) != 1:
+              sys.exit("version mismatch")
+
+  wheels:
+    needs: check-version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: ubuntu-latest
+            target: x86_64
+            manylinux: "2_28"
+          - os: ubuntu-24.04-arm
+            target: aarch64
+            manylinux: "2_28"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: PyO3/maturin-action@v1.51.0
+        with:
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux }}
+          args: --release --out dist
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.10"
+      # Remove the source package so the tests import the installed wheel.
+      - name: Test the wheel
+        run: |
+          rm -rf fn2v
+          uv venv
+          uv pip install dist/*.whl pytest scipy scikit-learn
+          .venv/bin/python -c "import fn2v; print(fn2v.__file__)"
+          .venv/bin/pytest -m "not slow"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheel-${{ matrix.os }}
+          path: dist/*.whl
+
+  sdist:
+    needs: check-version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: PyO3/maturin-action@v1.51.0
+        with:
+          command: sdist
+          args: --out dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+
+  publish:
+    needs: [wheels, sdist]
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ github.ref_type == 'tag' && 'pypi' || 'testpypi' }}
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@v1.14.3
+        with:
+          repository-url: ${{ github.ref_type == 'tag' && 'https://upload.pypi.org/legacy/' || 'https://test.pypi.org/legacy/' }}
+
+  github-release:
+    if: github.ref_type == 'tag'
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
