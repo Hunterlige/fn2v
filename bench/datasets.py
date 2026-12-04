@@ -11,7 +11,7 @@ import argparse
 import gzip
 import hashlib
 import json
-import sys
+import logging
 import urllib.request
 from pathlib import Path
 
@@ -21,6 +21,8 @@ import scipy.sparse as sp
 
 ROOT = Path(__file__).resolve().parent / "data"
 RAW = ROOT / "raw"
+
+logger = logging.getLogger(__name__)
 
 SOURCES = {
     "blogcatalog.mat": "https://github.com/phanein/deepwalk/raw/master/example_graphs/blogcatalog.mat",
@@ -48,7 +50,7 @@ def fetch(fname):
     path = RAW / fname
     if not path.exists():
         url = SOURCES[fname]
-        print(f"downloading {url}", file=sys.stderr)
+        logger.info("downloading %s", url)
         tmp = path.with_suffix(".part")
         urllib.request.urlretrieve(url, tmp)
         tmp.rename(path)
@@ -61,7 +63,7 @@ def fetch(fname):
     if fname not in pinned:
         pinned[fname] = digest
         HASHES_FILE.write_text(json.dumps(pinned, indent=2, sort_keys=True) + "\n")
-        print(f"pinned {fname} sha256={digest}", file=sys.stderr)
+        logger.info("pinned %s sha256=%s", fname, digest)
     return path
 
 
@@ -173,6 +175,7 @@ def ensure(name):
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     ap = argparse.ArgumentParser()
     ap.add_argument("names", nargs="*", default=["blogcatalog", "ppi", "grqc"])
     for name in ap.parse_args().names:

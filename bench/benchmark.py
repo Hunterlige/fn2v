@@ -9,6 +9,7 @@ differ only in code. `fn2v` is reinstalled from this repo before every benchmark
 
 import argparse
 import json
+import logging
 import os
 import shlex
 import shutil
@@ -23,6 +24,8 @@ BENCH = Path(__file__).resolve().parent
 ROOT = BENCH.parent
 OUT = BENCH / "out"
 IMPLS = BENCH / "impls"
+
+logger = logging.getLogger(__name__)
 
 PROJECTS = {
     "fn2v": IMPLS / "fn2v",
@@ -109,7 +112,7 @@ def sync(project):
     if project.name in ("fn2v", "corvic-engine"):
         # A path dependency is only rebuilt when its metadata changes, so force it.
         cmd += ["--reinstall-package", project.name]
-    print(f"syncing {project.relative_to(ROOT)}", file=sys.stderr)
+    logger.info("syncing %s", project.relative_to(ROOT))
     subprocess.run(cmd, check=True, env=env)
 
 
@@ -168,7 +171,7 @@ def hyperfine(case, impls, args):
             impl,
             run_command(impl, case, args, OUT / f"emb-{impl}-{name}.npz"),
         ]
-    print(f"\n{name}", file=sys.stderr)
+    logger.info("\n%s", name)
     subprocess.run(cmd, check=True)
     results = json.loads((OUT / f"{name}.json").read_text())
     if results.get("schema_version") != 2:
@@ -178,6 +181,7 @@ def hyperfine(case, impls, args):
 
 def main():
     args = parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     if shutil.which("hyperfine") is None:
         sys.exit("hyperfine not found; install hyperfine 2.x (brew install hyperfine)")
     OUT.mkdir(exist_ok=True)

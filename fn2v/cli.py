@@ -1,7 +1,11 @@
+import logging
+
 import click
 
 from .build_graph import build_graph
 from .node2vec import Node2Vec
+
+logger = logging.getLogger(__name__)
 
 
 @click.command()
@@ -43,6 +47,7 @@ def node2vec(
     output: str | None,
     fmt: str,
 ) -> None:
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     graph = build_graph(filename, directed, weighted, cache=cache)
     n2v = Node2Vec(
         graph,
@@ -56,7 +61,7 @@ def node2vec(
         ns_exponent=ns_exponent,
         shared_negatives=shared_negatives,
     )
-    print("Graph loaded")
+    logger.info("Graph loaded")
 
     n2v.train(epochs)
 
