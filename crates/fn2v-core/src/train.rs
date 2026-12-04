@@ -204,7 +204,14 @@ impl Buffers {
 
     // Under shared negatives the targets serve every pair of the center's window, so their rows and the
     // dot product groups are set up here once instead of per pair.
-    fn draw(&mut self, center: u32, negative: usize, negatives: &Negatives, syn1: Syn1, rng: &mut Rng) {
+    fn draw(
+        &mut self,
+        center: u32,
+        negative: usize,
+        negatives: &Negatives,
+        syn1: Syn1,
+        rng: &mut Rng,
+    ) {
         self.targets.clear();
         self.targets.push((center, 1.0));
         self.repeats = false;
@@ -242,7 +249,10 @@ fn group_size(rows: usize) -> usize {
 #[inline(always)]
 unsafe fn dots_all(l1: *const f32, rows: &[*mut f32], width: usize, size: usize, out: &mut [f32]) {
     // The default draw: the center and 5 negatives, all distinct.
-    if let (Ok(r), Ok(o)) = (<&[_; 6]>::try_from(rows), <&mut [_; 6]>::try_from(&mut *out)) {
+    if let (Ok(r), Ok(o)) = (
+        <&[_; 6]>::try_from(rows),
+        <&mut [_; 6]>::try_from(&mut *out),
+    ) {
         unsafe {
             if cfg!(target_arch = "aarch64") {
                 dots::<3>(l1, &r[..3], width, &mut o[..3]);
@@ -371,7 +381,8 @@ pub fn train(
                             w.walks += 1;
                             w.tokens += walk.len() as u64;
                             train_walk(
-                                &walk, cfg, alpha, negatives, syn0, rows1, width, &mut buf, &mut rng,
+                                &walk, cfg, alpha, negatives, syn0, rows1, width, &mut buf,
+                                &mut rng,
                             );
                             copy.flush(hot, syn1, width, buf.dirty);
                             buf.dirty = 0;
