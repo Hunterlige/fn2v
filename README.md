@@ -1,6 +1,6 @@
-[![PyPI](https://img.shields.io/pypi/v/fn2v)](https://pypi.org/project/fn2v/)
+[![PyPI](https://img.shields.io/pypi/v/fn2v?cacheSeconds=3600)](https://pypi.org/project/fn2v/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![Python versions](https://img.shields.io/pypi/pyversions/fn2v)](https://pypi.org/project/fn2v/)
+[![Python versions](https://img.shields.io/pypi/pyversions/fn2v?cacheSeconds=3600)](https://pypi.org/project/fn2v/)
 
 
 # fn2v
