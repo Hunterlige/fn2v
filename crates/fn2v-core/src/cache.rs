@@ -10,11 +10,11 @@ use crate::graph::{Alias, Buf, Csr, Graph, Pod};
 // A built graph as one little-endian file that loads by mapping it: a 64-byte header, then sections,
 // each starting on a 64-byte boundary, in this order:
 //   order u32[n], indptr u64[n+1], indices u32[m],
-//   weighted only: weights f32[m], alias prob f32[m], alias u32[m],
+//   weighted only: weights f32[m], alias table (prob f32, alias u32)[m],
 //   integer names: i64[n]; string names: offsets u64[n+1] into a UTF-8 blob u8[names_bytes].
 // Names are stored in the graph's internal order. Bump VERSION whenever any of this changes.
 const MAGIC: &[u8; 8] = b"FN2VGRPH";
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 const HEADER: usize = 64;
 const ALIGN: usize = 64;
 
@@ -47,7 +47,6 @@ struct Layout {
     indptr: usize,
     indices: usize,
     weights: usize,
-    prob: usize,
     alias: usize,
     names: usize,
     blob: usize,
@@ -69,8 +68,7 @@ impl Header {
         let indptr = next(8 * (n + 1));
         let indices = next(4 * m);
         let weights = next(4 * wm);
-        let prob = next(4 * wm);
-        let alias = next(4 * wm);
+        let alias = next(8 * wm);
         let (names, blob) = if self.flags & INT_NAMES != 0 {
             (next(8 * n), next(0))
         } else {
@@ -81,7 +79,6 @@ impl Header {
             indptr,
             indices,
             weights,
-            prob,
             alias,
             names,
             blob,
@@ -167,8 +164,7 @@ pub fn save(path: &Path, graph: &Graph, directed: bool, names: NamesRef) -> io::
         w.put(layout.indices, bytes(&graph.csr.indices))?;
         if let (Some(wt), Some(a)) = (&graph.csr.weights, &graph.alias) {
             w.put(layout.weights, bytes(wt))?;
-            w.put(layout.prob, bytes(&a.prob))?;
-            w.put(layout.alias, bytes(&a.alias))?;
+            w.put(layout.alias, bytes(&a.table))?;
         }
         match names {
             NamesRef::Ints(v) => w.put(layout.names, bytes(v))?,
@@ -244,8 +240,7 @@ pub fn load(path: &Path) -> io::Result<Loaded> {
         weights: weighted.then(|| section(&map, layout.weights, m)),
     };
     let alias = weighted.then(|| Alias {
-        prob: section(&map, layout.prob, m),
-        alias: section(&map, layout.alias, m),
+        table: section(&map, layout.alias, m),
     });
     let graph = Graph {
         csr,
@@ -281,7 +276,10 @@ fn validate(g: &Graph, names: &Names) -> Result<(), &'static str> {
     if let Some(a) = &g.alias {
         for v in 0..n as u32 {
             let r = g.csr.range(v);
-            if a.alias[r.clone()].iter().any(|&x| x as usize >= r.len()) {
+            if a.table[r.clone()]
+                .iter()
+                .any(|e| e.alias as usize >= r.len())
+            {
                 return Err("bad alias table");
             }
         }
@@ -323,7 +321,7 @@ mod tests {
             **g.csr.weights.as_ref().unwrap()
         );
         let (a, b) = (l.graph.alias.unwrap(), g.alias.unwrap());
-        assert_eq!((&*a.prob, &*a.alias), (&*b.prob, &*b.alias));
+        assert_eq!(&*a.table, &*b.table);
         let Names::Strs { offsets, blob } = l.names else {
             panic!()
         };
