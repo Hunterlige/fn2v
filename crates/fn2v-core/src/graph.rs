@@ -12,6 +12,7 @@ impl Pod for u32 {}
 impl Pod for u64 {}
 impl Pod for i64 {}
 impl Pod for f32 {}
+impl Pod for AliasEntry {}
 
 // An array owned in memory or borrowed from a mapped cache file (see `cache.rs`). Deref is a plain
 // pointer read so the walk loops see no difference between the two.
@@ -107,29 +108,35 @@ impl Csr {
     }
 }
 
-// Walker's alias method, one table per CSR row, aligned with `indices`. `alias` holds row-local positions.
+// One column of an alias table. The probability and the alias sit side by side, so a draw from a table
+// too large for the cache misses once instead of once per array.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct AliasEntry {
+    pub prob: f32,
+    pub alias: u32,
+}
+
+// Walker's alias method, one table per CSR row, aligned with `indices`. Aliases are row-local positions.
 pub struct Alias {
-    pub prob: Buf<f32>,
-    pub alias: Buf<u32>,
+    pub table: Buf<AliasEntry>,
 }
 
 impl Alias {
     pub fn for_rows(csr: &Csr, weights: &[f32]) -> Self {
-        let mut prob = vec![0.0; csr.m()];
-        let mut alias = vec![0; csr.m()];
+        let mut table = vec![AliasEntry::default(); csr.m()];
         for v in 0..csr.n() as u32 {
             let r = csr.range(v);
-            build_alias(&weights[r.clone()], &mut prob[r.clone()], &mut alias[r]);
+            build_alias(&weights[r.clone()], &mut table[r]);
         }
         Self {
-            prob: prob.into(),
-            alias: alias.into(),
+            table: table.into(),
         }
     }
 }
 
 // Vose's alias method. Weights must be non-negative with a positive sum.
-pub fn build_alias(weights: &[f32], prob: &mut [f32], alias: &mut [u32]) {
+pub fn build_alias(weights: &[f32], table: &mut [AliasEntry]) {
     let k = weights.len();
     if k == 0 {
         return;
@@ -150,8 +157,10 @@ pub fn build_alias(weights: &[f32], prob: &mut [f32], alias: &mut [u32]) {
     }
     while let (Some(&s), Some(&l)) = (small.last(), large.last()) {
         small.pop();
-        prob[s] = scaled[s] as f32;
-        alias[s] = l as u32;
+        table[s] = AliasEntry {
+            prob: scaled[s] as f32,
+            alias: l as u32,
+        };
         scaled[l] -= 1.0 - scaled[s];
         if scaled[l] < 1.0 {
             large.pop();
@@ -159,18 +168,21 @@ pub fn build_alias(weights: &[f32], prob: &mut [f32], alias: &mut [u32]) {
         }
     }
     for i in small.into_iter().chain(large) {
-        prob[i] = 1.0;
-        alias[i] = i as u32;
+        table[i] = AliasEntry {
+            prob: 1.0,
+            alias: i as u32,
+        };
     }
 }
 
 #[inline(always)]
-pub fn sample_alias(prob: &[f32], alias: &[u32], rng: &mut Rng) -> usize {
-    let i = rng.below(prob.len() as u32) as usize;
-    if rng.next_f32() < prob[i] {
+pub fn sample_alias(table: &[AliasEntry], rng: &mut Rng) -> usize {
+    let i = rng.below(table.len() as u32) as usize;
+    let e = table[i];
+    if rng.next_f32() < e.prob {
         i
     } else {
-        alias[i] as usize
+        e.alias as usize
     }
 }
 
@@ -262,7 +274,7 @@ impl Graph {
         let r = self.csr.range(v);
         match &self.alias {
             None => r.start + rng.below(r.len() as u32) as usize,
-            Some(a) => r.start + sample_alias(&a.prob[r.clone()], &a.alias[r], rng),
+            Some(a) => r.start + sample_alias(&a.table[r], rng),
         }
     }
 }
@@ -290,14 +302,13 @@ mod tests {
     #[test]
     fn alias_matches_weights() {
         let w = [1.0f32, 2.0, 3.0, 0.5, 3.5];
-        let mut prob = [0.0; 5];
-        let mut alias = [0; 5];
-        build_alias(&w, &mut prob, &mut alias);
+        let mut table = [AliasEntry::default(); 5];
+        build_alias(&w, &mut table);
         let mut rng = Rng::from_words(&[1, 2, 3, 4]);
         let mut counts = [0u32; 5];
         let n = 1_000_000;
         for _ in 0..n {
-            counts[sample_alias(&prob, &alias, &mut rng)] += 1;
+            counts[sample_alias(&table, &mut rng)] += 1;
         }
         for (c, w) in counts.iter().zip(w) {
             let expected = w as f64 / 10.0;
