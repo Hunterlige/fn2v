@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::thread;
 
-use crate::graph::{Graph, build_alias, sample_alias};
+use crate::graph::{AliasEntry, Graph, build_alias, sample_alias};
 use crate::rng::Rng;
 
 // Precomputed 2nd-order tables cost 8 bytes per entry; one entry per (edge t -> v, neighbor x of v).
@@ -27,8 +27,7 @@ enum Mode {
     // Per edge slot e = (t -> v), an alias table over v's neighbors at offsets[e]..offsets[e + 1].
     PreComp {
         offsets: Vec<u64>,
-        prob: Vec<f32>,
-        alias: Vec<u32>,
+        table: Vec<AliasEntry>,
     },
     // Propose from the first-order distribution, accept with probability alpha / envelope. Every
     // neighbor but the previous node t has floor <= alpha <= envelope; t's bias 1/p may exceed the
@@ -41,6 +40,9 @@ enum Mode {
         excess: f32,
         // Sum of each node's out-edge weights; None on unweighted graphs, where it is the degree.
         row_weight: Option<Vec<f32>>,
+        // On symmetric graphs with excess > 0: for each slot t -> v, the position of t in v's row, so the
+        // step back needs no search.
+        reverse: Option<Vec<u32>>,
     },
 }
 
@@ -49,6 +51,9 @@ pub struct Sampler {
     bias: Bias,
     // node2vec+ (Liu et al. 2023): per-node noise thresholds, mean + gamma * std of the node's edge weights.
     thresholds: Option<Vec<f32>>,
+    // Every edge t -> x has a reverse x -> t of the same weight (always so for undirected graphs). Edge
+    // lookups then search whichever of the two rows is shorter.
+    symmetric: bool,
     mode: Mode,
 }
 
@@ -67,10 +72,13 @@ impl Sampler {
             inv_q: 1.0 / q,
         };
         let thresholds = extend.then(|| noise_thresholds(&graph, gamma));
+        let first_order = forced.map_or(p == 1.0 && q == 1.0, |name| name == "first_order");
+        let symmetric = !first_order && is_symmetric(&graph);
         let mut sampler = Self {
             graph,
             bias,
             thresholds,
+            symmetric,
             mode: Mode::FirstOrder,
         };
         let csr = &sampler.graph.csr;
@@ -94,6 +102,7 @@ impl Sampler {
             floor,
             excess,
             row_weight: row_weights(&sampler.graph),
+            reverse: (excess > 0.0 && symmetric).then(|| reverse_positions(&sampler.graph)),
         };
         sampler.mode = match name {
             "first_order" if p == 1.0 && q == 1.0 => Mode::FirstOrder,
@@ -126,9 +135,21 @@ impl Sampler {
         }
     }
 
+    // Slot of the edge t -> x if there is one, else None; on symmetric graphs, possibly the slot of x -> t
+    // instead, which has the same weight.
+    #[inline(always)]
+    fn find_either(&self, t: u32, x: u32) -> Option<usize> {
+        let csr = &self.graph.csr;
+        if self.symmetric && csr.degree(x) < csr.degree(t) {
+            csr.find(x, t)
+        } else {
+            csr.find(t, x)
+        }
+    }
+
     fn has_edge(&self, membership: &Membership, t: u32, x: u32) -> bool {
         match membership {
-            Membership::Sorted => self.graph.csr.find(t, x).is_some(),
+            Membership::Sorted => self.find_either(t, x).is_some(),
             Membership::Bitset(bits) => {
                 let i = t as usize * self.graph.csr.n() + x as usize;
                 bits[i / 64] >> (i % 64) & 1 == 1
@@ -152,7 +173,7 @@ impl Sampler {
         };
         // Same rules as PecanPy's node2vec+ (`isnotin_extended`, `get_extended_normalized_probs`).
         let csr = &self.graph.csr;
-        let w_tx = csr.find(t, x).map_or(0.0, |s| csr.weight(s));
+        let w_tx = self.find_either(t, x).map_or(0.0, |s| csr.weight(s));
         if w_tx > 0.0 && w_tx >= th[x as usize] {
             return 1.0;
         }
@@ -174,32 +195,28 @@ impl Sampler {
         for &v in csr.indices.iter() {
             offsets.push(offsets.last().unwrap() + csr.degree(v) as u64);
         }
-        let mut prob = vec![0f32; entries as usize];
-        let mut alias = vec![0u32; entries as usize];
+        let mut table = vec![AliasEntry::default(); entries as usize];
 
         // Split the nodes into contiguous chunks of about equal table size, one per thread.
         let threads = thread::available_parallelism().map_or(1, |n| n.get());
         let target = entries / threads as u64 + 1;
         let mut chunks = Vec::new();
-        let (mut prob_rest, mut alias_rest) = (&mut prob[..], &mut alias[..]);
+        let mut rest = &mut table[..];
         let mut t0 = 0u32;
         for t in 0..csr.n() as u32 {
             let start = offsets[csr.indptr[t0 as usize] as usize];
             let end = offsets[csr.indptr[t as usize + 1] as usize];
             if end - start >= target || t as usize + 1 == csr.n() {
-                let len = (end - start) as usize;
-                let (p, pr) = prob_rest.split_at_mut(len);
-                let (a, ar) = alias_rest.split_at_mut(len);
-                chunks.push((t0..t + 1, start, p, a));
-                prob_rest = pr;
-                alias_rest = ar;
+                let (chunk, tail) = rest.split_at_mut((end - start) as usize);
+                chunks.push((t0..t + 1, start, chunk));
+                rest = tail;
                 t0 = t + 1;
             }
         }
 
         let membership = Membership::Sorted;
         thread::scope(|s| {
-            for (nodes, base, prob, alias) in chunks {
+            for (nodes, base, table) in chunks {
                 let (offsets, membership) = (&offsets, &membership);
                 s.spawn(move || {
                     let mut weights = Vec::new();
@@ -213,17 +230,13 @@ impl Sampler {
                             }
                             let lo = (offsets[tv] - base) as usize;
                             let hi = (offsets[tv + 1] - base) as usize;
-                            build_alias(&weights, &mut prob[lo..hi], &mut alias[lo..hi]);
+                            build_alias(&weights, &mut table[lo..hi]);
                         }
                     }
                 });
             }
         });
-        Mode::PreComp {
-            offsets,
-            prob,
-            alias,
-        }
+        Mode::PreComp { offsets, table }
     }
 
     // Fills `out` with a walk of at most `len` nodes. It stops early at a node without out-edges.
@@ -247,13 +260,9 @@ impl Sampler {
             }
             slot = match &self.mode {
                 Mode::FirstOrder => self.graph.first_order_slot(v, rng),
-                Mode::PreComp {
-                    offsets,
-                    prob,
-                    alias,
-                } => {
+                Mode::PreComp { offsets, table } => {
                     let t = (offsets[slot] as usize)..(offsets[slot + 1] as usize);
-                    r.start + sample_alias(&prob[t.clone()], &alias[t], rng)
+                    r.start + sample_alias(&table[t], rng)
                 }
                 Mode::Rejection {
                     membership,
@@ -261,10 +270,15 @@ impl Sampler {
                     floor,
                     excess,
                     row_weight,
+                    reverse,
                 } => {
                     let t = out[out.len() - 2];
-                    let (back, back_mass) = match (*excess > 0.0).then(|| csr.find(v, t)).flatten()
-                    {
+                    let vt = match reverse {
+                        Some(rev) => Some(r.start + rev[slot] as usize),
+                        None if *excess > 0.0 => csr.find(v, t),
+                        None => None,
+                    };
+                    let (back, back_mass) = match vt {
                         Some(vt) => (vt, csr.weight(vt) * excess),
                         None => (0, 0.0),
                     };
@@ -312,6 +326,32 @@ fn noise_thresholds(graph: &Graph, gamma: f32) -> Vec<f32> {
             (mean + gamma as f64 * var.sqrt()).max(0.0) as f32
         })
         .collect()
+}
+
+fn is_symmetric(graph: &Graph) -> bool {
+    let csr = &graph.csr;
+    let rows: Vec<u32> = (0..csr.n() as u32).collect();
+    let ok = crate::par::map(&rows, |&t| {
+        csr.range(t).all(|s| {
+            let x = csr.indices[s];
+            csr.find(x, t)
+                .is_some_and(|r| csr.weight(r) == csr.weight(s))
+        })
+    });
+    ok.into_iter().all(|b| b)
+}
+
+// Only called on symmetric graphs, where every reverse edge exists.
+fn reverse_positions(graph: &Graph) -> Vec<u32> {
+    let csr = &graph.csr;
+    let mut rev = vec![0u32; csr.m()];
+    for t in 0..csr.n() as u32 {
+        for s in csr.range(t) {
+            let x = csr.indices[s];
+            rev[s] = (csr.find(x, t).unwrap() - csr.range(x).start) as u32;
+        }
+    }
+    rev
 }
 
 fn row_weights(graph: &Graph) -> Option<Vec<f32>> {
