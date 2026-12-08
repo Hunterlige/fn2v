@@ -90,10 +90,10 @@ WEIGHTED = ["clique_pendant_weighted", "directed_weighted", "skewed_weighted"]
 CASES = (
     [(g, p, q, False, None) for g in GRAPHS for p, q in PQ if g != "hub"]
     + [("hub", 0.25, 4.0, False, None), ("hub", 4.0, 0.25, False, None)]
-    + [(g, 0.25, 4.0, False, "rejection") for g in GRAPHS]
-    + [(g, 0.25, 4.0, False, "rejection_bitset") for g in GRAPHS]
+    + [(g, p, q, False, "rejection") for g in GRAPHS for p, q in PQ[1:]]
+    + [(g, p, q, False, "rejection_bitset") for g in GRAPHS for p, q in PQ[1:]]
     + [(g, p, q, True, None) for g in WEIGHTED for p, q in PQ[1:]]
-    + [(g, 0.25, 4.0, True, "rejection") for g in WEIGHTED]
+    + [(g, p, q, True, "rejection") for g in WEIGHTED for p, q in PQ[1:]]
 )
 
 

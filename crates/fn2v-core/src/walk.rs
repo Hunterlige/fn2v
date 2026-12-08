@@ -30,10 +30,17 @@ enum Mode {
         prob: Vec<f32>,
         alias: Vec<u32>,
     },
-    // Propose from the first-order distribution, accept with probability alpha / max_alpha.
+    // Propose from the first-order distribution, accept with probability alpha / envelope. Every
+    // neighbor but the previous node t has floor <= alpha <= envelope; t's bias 1/p may exceed the
+    // envelope by `excess`, and that extra mass w(v, t) * excess is drawn directly instead of raising
+    // the envelope for all neighbors.
     Rejection {
         membership: Membership,
-        max_alpha: f32,
+        envelope: f32,
+        floor: f32,
+        excess: f32,
+        // Sum of each node's out-edge weights; None on unweighted graphs, where it is the degree.
+        row_weight: Option<Vec<f32>>,
     },
 }
 
@@ -78,18 +85,23 @@ impl Sampler {
             None if dense && bitset_fits => "rejection_bitset",
             None => "rejection",
         };
-        let max_alpha = bias.inv_p.max(1.0).max(bias.inv_q);
+        let envelope = bias.inv_q.max(1.0);
+        let floor = bias.inv_q.min(1.0);
+        let excess = (bias.inv_p - envelope).max(0.0);
+        let rejection = |membership| Mode::Rejection {
+            membership,
+            envelope,
+            floor,
+            excess,
+            row_weight: row_weights(&sampler.graph),
+        };
         sampler.mode = match name {
             "first_order" if p == 1.0 && q == 1.0 => Mode::FirstOrder,
             "precomp" => sampler.precompute(entries),
-            "rejection" => Mode::Rejection {
-                membership: Membership::Sorted,
-                max_alpha,
-            },
-            "rejection_bitset" if bitset_fits => Mode::Rejection {
-                membership: Membership::Bitset(adjacency_bitset(&sampler.graph)),
-                max_alpha,
-            },
+            "rejection" => rejection(Membership::Sorted),
+            "rejection_bitset" if bitset_fits => {
+                rejection(Membership::Bitset(adjacency_bitset(&sampler.graph)))
+            }
             _ => {
                 return Err(format!(
                     "mode {name:?} is unknown or does not apply to this graph and parameters"
@@ -245,13 +257,34 @@ impl Sampler {
                 }
                 Mode::Rejection {
                     membership,
-                    max_alpha,
+                    envelope,
+                    floor,
+                    excess,
+                    row_weight,
                 } => {
                     let t = out[out.len() - 2];
+                    let (back, back_mass) = match (*excess > 0.0).then(|| csr.find(v, t)).flatten()
+                    {
+                        Some(vt) => (vt, csr.weight(vt) * excess),
+                        None => (0, 0.0),
+                    };
+                    let row = row_weight
+                        .as_ref()
+                        .map_or(r.len() as f32, |w| w[v as usize]);
+                    let mass = back_mass + envelope * row;
                     loop {
+                        if back_mass > 0.0 && rng.next_f32() * mass < back_mass {
+                            break back;
+                        }
                         let vx = self.graph.first_order_slot(v, rng);
                         let x = csr.indices[vx];
-                        if rng.next_f32() * max_alpha < self.alpha(membership, t, v, x, vx) {
+                        let u = rng.next_f32() * envelope;
+                        let accept = if x == t {
+                            u < self.bias.inv_p
+                        } else {
+                            u < *floor || u < self.alpha(membership, t, v, x, vx)
+                        };
+                        if accept {
                             break vx;
                         }
                     }
@@ -279,6 +312,16 @@ fn noise_thresholds(graph: &Graph, gamma: f32) -> Vec<f32> {
             (mean + gamma as f64 * var.sqrt()).max(0.0) as f32
         })
         .collect()
+}
+
+fn row_weights(graph: &Graph) -> Option<Vec<f32>> {
+    let csr = &graph.csr;
+    csr.weights.as_ref()?;
+    Some(
+        (0..csr.n() as u32)
+            .map(|v| csr.range(v).map(|s| csr.weight(s) as f64).sum::<f64>() as f32)
+            .collect(),
+    )
 }
 
 fn adjacency_bitset(graph: &Graph) -> Vec<u64> {
